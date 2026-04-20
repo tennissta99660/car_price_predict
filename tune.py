@@ -1,9 +1,4 @@
-"""
-Hyperparameter tuning module using Optuna (Bayesian optimization / TPE).
-- Tunes LightGBM and XGBoost hyperparameters
-- Objective: minimize RMSE on K-Fold CV
-- Returns best params → feeds back into train.py for OOF regeneration
-"""
+"""Hyperparameter tuning with Optuna (TPE Bayesian optimization)."""
 
 import logging
 import time
@@ -21,12 +16,10 @@ import config
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
-# Suppress Optuna logs below WARNING
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
 
 def _cv_score(model, X, y, folds):
-    """Compute mean RMSE across CV folds."""
     rmses = []
     for train_idx, val_idx in folds:
         X_train, X_val = X.iloc[train_idx], X.iloc[val_idx]
@@ -42,12 +35,7 @@ def _cv_score(model, X, y, folds):
     return np.mean(rmses)
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# LIGHTGBM OBJECTIVE
-# ═══════════════════════════════════════════════════════════════════════════════
-
 def lgbm_objective(trial, X, y, folds):
-    """Optuna objective for LightGBM hyperparameter tuning."""
     params = {
         "n_estimators": trial.suggest_int("n_estimators", 200, 1000, step=50),
         "learning_rate": trial.suggest_float("learning_rate", 0.005, 0.3, log=True),
@@ -64,19 +52,13 @@ def lgbm_objective(trial, X, y, folds):
         "n_jobs": -1,
     }
 
-    # Ensure num_leaves < 2^max_depth
     params["num_leaves"] = min(params["num_leaves"], 2 ** params["max_depth"] - 1)
 
     model = lgb.LGBMRegressor(**params)
     return _cv_score(model, X, y, folds)
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# XGBOOST OBJECTIVE
-# ═══════════════════════════════════════════════════════════════════════════════
-
 def xgb_objective(trial, X, y, folds):
-    """Optuna objective for XGBoost hyperparameter tuning."""
     params = {
         "n_estimators": trial.suggest_int("n_estimators", 200, 1000, step=50),
         "learning_rate": trial.suggest_float("learning_rate", 0.005, 0.3, log=True),
@@ -97,30 +79,15 @@ def xgb_objective(trial, X, y, folds):
     return _cv_score(model, X, y, folds)
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# MAIN TUNING FUNCTION
-# ═══════════════════════════════════════════════════════════════════════════════
-
 def tune_hyperparameters(
-    X: pd.DataFrame,
-    y: pd.Series,
-    folds: list,
+    X: pd.DataFrame, y: pd.Series, folds: list,
     n_trials: int = config.OPTUNA_N_TRIALS,
 ) -> dict:
-    """
-    Run Optuna Bayesian optimization for LightGBM and XGBoost.
-
-    Returns dict with:
-        - lgbm_best_params: best LightGBM hyperparameters
-        - xgb_best_params: best XGBoost hyperparameters
-        - lgbm_study: Optuna study object
-        - xgb_study: Optuna study object
-    """
+    """Run Optuna optimization for LightGBM and XGBoost. Returns best params and studies."""
     logger.info("=" * 60)
     logger.info(f"Starting Hyperparameter Tuning ({n_trials} trials per model)")
     logger.info("=" * 60)
 
-    # ── LightGBM ────────────────────────────────────────────────────────────
     logger.info("Tuning LightGBM...")
     start = time.time()
 
@@ -143,7 +110,6 @@ def tune_hyperparameters(
         "verbose": -1,
         "n_jobs": -1,
     })
-    # Enforce num_leaves constraint
     lgbm_best["num_leaves"] = min(
         lgbm_best.get("num_leaves", 31),
         2 ** lgbm_best.get("max_depth", 6) - 1,
@@ -152,7 +118,6 @@ def tune_hyperparameters(
     logger.info(f"LightGBM best RMSE: ₹{lgbm_study.best_value:,.0f} ({lgbm_time:.0f}s)")
     logger.info(f"LightGBM best params: {lgbm_best}")
 
-    # ── XGBoost ─────────────────────────────────────────────────────────────
     logger.info("Tuning XGBoost...")
     start = time.time()
 

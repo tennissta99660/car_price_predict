@@ -1,10 +1,4 @@
-"""
-Evaluation and comparison module.
-- Computes RMSE, MAE, R² on validation and test sets
-- Generates comparison report (LightGBM vs XGBoost)
-- Creates plots: error distribution, feature importance, actual vs predicted
-- Error analysis by price range and car age group
-"""
+"""Evaluation module: metrics, plots, and markdown report generation."""
 
 import logging
 from pathlib import Path
@@ -12,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import matplotlib
-matplotlib.use("Agg")  # Non-interactive backend
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import seaborn as sns
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
@@ -23,7 +17,6 @@ import config
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
-# Plot style
 plt.rcParams.update({
     "figure.figsize": (10, 6),
     "font.size": 11,
@@ -33,12 +26,7 @@ plt.rcParams.update({
 sns.set_style("whitegrid")
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# METRICS
-# ═══════════════════════════════════════════════════════════════════════════════
-
 def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
-    """Compute RMSE, MAE, R² for a set of predictions."""
     return {
         "RMSE": np.sqrt(mean_squared_error(y_true, y_pred)),
         "MAE": mean_absolute_error(y_true, y_pred),
@@ -46,17 +34,7 @@ def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
     }
 
 
-def build_metrics_table(
-    y_true: np.ndarray,
-    predictions: dict,
-) -> pd.DataFrame:
-    """
-    Build a comparison table of metrics for multiple models.
-
-    Args:
-        y_true: true target values
-        predictions: dict mapping model_name → predictions array
-    """
+def build_metrics_table(y_true: np.ndarray, predictions: dict) -> pd.DataFrame:
     rows = []
     for name, preds in predictions.items():
         metrics = compute_metrics(y_true, preds)
@@ -64,17 +42,7 @@ def build_metrics_table(
     return pd.DataFrame(rows).sort_values("RMSE")
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# PLOTS
-# ═══════════════════════════════════════════════════════════════════════════════
-
-def plot_actual_vs_predicted(
-    y_true: np.ndarray,
-    predictions: dict,
-    title: str = "Actual vs Predicted",
-    save_path: Path = None,
-):
-    """Scatter plot of actual vs predicted for multiple models."""
+def plot_actual_vs_predicted(y_true, predictions, title="Actual vs Predicted", save_path=None):
     n_models = len(predictions)
     fig, axes = plt.subplots(1, n_models, figsize=(6 * n_models, 5))
     if n_models == 1:
@@ -82,22 +50,15 @@ def plot_actual_vs_predicted(
 
     for ax, (name, preds) in zip(axes, predictions.items()):
         ax.scatter(y_true, preds, alpha=0.3, s=10, color="steelblue")
-        lims = [
-            min(y_true.min(), preds.min()),
-            max(y_true.max(), preds.max()),
-        ]
+        lims = [min(y_true.min(), preds.min()), max(y_true.max(), preds.max())]
         ax.plot(lims, lims, "r--", linewidth=1.5, label="Perfect")
         ax.set_xlabel("Actual Price (₹)")
         ax.set_ylabel("Predicted Price (₹)")
         ax.set_title(name)
         metrics = compute_metrics(y_true, preds)
-        ax.text(
-            0.05, 0.90,
-            f"R²={metrics['R2']:.3f}\nRMSE={metrics['RMSE']:,.0f}",
-            transform=ax.transAxes, fontsize=9,
-            verticalalignment="top",
-            bbox=dict(boxstyle="round", facecolor="wheat", alpha=0.5),
-        )
+        ax.text(0.05, 0.90, f"R²={metrics['R2']:.3f}\nRMSE={metrics['RMSE']:,.0f}",
+                transform=ax.transAxes, fontsize=9, verticalalignment="top",
+                bbox=dict(boxstyle="round", facecolor="wheat", alpha=0.5))
         ax.legend(loc="lower right")
 
     fig.suptitle(title, fontsize=14, fontweight="bold")
@@ -108,13 +69,7 @@ def plot_actual_vs_predicted(
     plt.close(fig)
 
 
-def plot_error_distribution(
-    y_true: np.ndarray,
-    predictions: dict,
-    title: str = "Prediction Error Distribution",
-    save_path: Path = None,
-):
-    """Histogram of residuals for multiple models."""
+def plot_error_distribution(y_true, predictions, title="Prediction Error Distribution", save_path=None):
     fig, ax = plt.subplots(figsize=(10, 6))
     for name, preds in predictions.items():
         errors = y_true - preds
@@ -132,12 +87,7 @@ def plot_error_distribution(
     plt.close(fig)
 
 
-def plot_feature_importance(
-    base_results: dict,
-    feature_names: list,
-    save_path: Path = None,
-):
-    """Side-by-side feature importance for LightGBM vs XGBoost."""
+def plot_feature_importance(base_results, feature_names, save_path=None):
     fig, axes = plt.subplots(1, 2, figsize=(14, 8))
 
     for ax, (model_name, title) in zip(axes, [("lgbm", "LightGBM"), ("xgb", "XGBoost")]):
@@ -146,21 +96,16 @@ def plot_feature_importance(
             continue
 
         model = base_results[key]["full_model"]
-
         if hasattr(model, "feature_importances_"):
             importances = model.feature_importances_
-            indices = np.argsort(importances)[-20:]  # Top 20
+            indices = np.argsort(importances)[-20:]
 
-            ax.barh(
-                range(len(indices)),
-                importances[indices],
-                color="steelblue" if model_name == "lgbm" else "coral",
-            )
+            ax.barh(range(len(indices)), importances[indices],
+                    color="steelblue" if model_name == "lgbm" else "coral")
             ax.set_yticks(range(len(indices)))
             ax.set_yticklabels(
                 [feature_names[i] if i < len(feature_names) else f"feat_{i}" for i in indices],
-                fontsize=9,
-            )
+                fontsize=9)
             ax.set_xlabel("Importance")
             ax.set_title(f"{title} — Top 20 Features")
 
@@ -171,16 +116,7 @@ def plot_feature_importance(
     plt.close(fig)
 
 
-def plot_error_by_group(
-    y_true: np.ndarray,
-    predictions: dict,
-    group_values: np.ndarray,
-    group_name: str,
-    bins: int = 5,
-    save_path: Path = None,
-):
-    """Bar plot of RMSE across groups (price ranges or car age groups)."""
-    # Create bins
+def plot_error_by_group(y_true, predictions, group_values, group_name, bins=5, save_path=None):
     bin_edges = np.percentile(group_values, np.linspace(0, 100, bins + 1))
     bin_edges = np.unique(bin_edges)
     bin_labels = [f"{bin_edges[i]:,.0f}–{bin_edges[i+1]:,.0f}" for i in range(len(bin_edges) - 1)]
@@ -215,26 +151,15 @@ def plot_error_by_group(
     plt.close(fig)
 
 
-def plot_prediction_intervals(
-    y_true: np.ndarray,
-    point_preds: np.ndarray,
-    lower_preds: np.ndarray,
-    upper_preds: np.ndarray,
-    title: str = "Prediction Intervals",
-    n_samples: int = 100,
-    save_path: Path = None,
-):
-    """Plot prediction intervals for a sample of predictions."""
-    # Sort by true value for cleaner visualization
+def plot_prediction_intervals(y_true, point_preds, lower_preds, upper_preds,
+                               title="Prediction Intervals", n_samples=100, save_path=None):
     idx = np.argsort(y_true)[:n_samples]
 
     fig, ax = plt.subplots(figsize=(14, 6))
     x = np.arange(len(idx))
 
-    ax.fill_between(
-        x, lower_preds[idx], upper_preds[idx],
-        alpha=0.3, color="steelblue", label="90% Prediction Interval",
-    )
+    ax.fill_between(x, lower_preds[idx], upper_preds[idx],
+                    alpha=0.3, color="steelblue", label="90% Prediction Interval")
     ax.plot(x, y_true[idx], "ko", markersize=3, label="Actual", alpha=0.7)
     ax.plot(x, point_preds[idx], "r-", linewidth=1, label="Point Prediction", alpha=0.7)
 
@@ -250,10 +175,6 @@ def plot_prediction_intervals(
     plt.close(fig)
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# REPORT GENERATION
-# ═══════════════════════════════════════════════════════════════════════════════
-
 def generate_report(
     base_results: dict,
     lgbm_ensemble_preds: dict,
@@ -263,33 +184,24 @@ def generate_report(
     df_full: pd.DataFrame = None,
     output_path: Path = None,
 ) -> str:
-    """
-    Generate complete evaluation report.
-    Creates all plots and writes markdown report.
-    """
     logger.info("=" * 60)
     logger.info("Generating Evaluation Report")
     logger.info("=" * 60)
 
-    # ── Collect all predictions ─────────────────────────────────────────────
     all_predictions = {}
 
-    # Base models (point estimates)
     for (name, q), res in base_results.items():
         if q is None:
             all_predictions[f"{name.upper()} (base)"] = res["oof_preds"]
 
-    # Ensemble predictions
     if "point" in lgbm_ensemble_preds:
         all_predictions["LightGBM Ensemble"] = lgbm_ensemble_preds["point"]
     if "point" in xgb_ensemble_preds:
         all_predictions["XGBoost Ensemble"] = xgb_ensemble_preds["point"]
 
-    # ── Metrics table ───────────────────────────────────────────────────────
     metrics_df = build_metrics_table(y_true, all_predictions)
     logger.info("Performance Table:\n" + metrics_df.to_string(index=False))
 
-    # ── Ensemble gain ───────────────────────────────────────────────────────
     base_rmses = {
         name: compute_metrics(y_true, preds)["RMSE"]
         for name, preds in all_predictions.items()
@@ -301,48 +213,39 @@ def generate_report(
     lgbm_ens_rmse = compute_metrics(y_true, lgbm_ensemble_preds.get("point", y_true))["RMSE"]
     xgb_ens_rmse = compute_metrics(y_true, xgb_ensemble_preds.get("point", y_true))["RMSE"]
 
-    # ── Training times ──────────────────────────────────────────────────────
     lgbm_time = base_results.get(("lgbm", None), {}).get("train_time", 0)
     xgb_time = base_results.get(("xgb", None), {}).get("train_time", 0)
 
     lgbm_stability = np.std(base_results.get(("lgbm", None), {}).get("fold_scores", [0]))
     xgb_stability = np.std(base_results.get(("xgb", None), {}).get("fold_scores", [0]))
 
-    # ── Plots ───────────────────────────────────────────────────────────────
-    # 1. Actual vs Predicted
     plot_actual_vs_predicted(
-        y_true,
-        {k: v for k, v in all_predictions.items() if "Ensemble" in k},
+        y_true, {k: v for k, v in all_predictions.items() if "Ensemble" in k},
         title="Ensemble: Actual vs Predicted",
         save_path=config.PLOTS_DIR / "actual_vs_predicted_ensemble.png",
     )
 
     plot_actual_vs_predicted(
-        y_true,
-        {k: v for k, v in all_predictions.items() if "(base)" in k},
+        y_true, {k: v for k, v in all_predictions.items() if "(base)" in k},
         title="Base Models: Actual vs Predicted",
         save_path=config.PLOTS_DIR / "actual_vs_predicted_base.png",
     )
 
-    # 2. Error distribution
     plot_error_distribution(
         y_true, all_predictions,
         save_path=config.PLOTS_DIR / "error_distribution.png",
     )
 
-    # 3. Feature importance
     plot_feature_importance(
         base_results, feature_names,
         save_path=config.PLOTS_DIR / "feature_importance.png",
     )
 
-    # 4. Error by price range
     plot_error_by_group(
         y_true, all_predictions, y_true, "Price Range",
         save_path=config.PLOTS_DIR / "error_by_price_range.png",
     )
 
-    # 5. Error by car age
     if df_full is not None and "car_age" in df_full.columns:
         car_ages = df_full["car_age"].values[:len(y_true)]
         plot_error_by_group(
@@ -350,28 +253,22 @@ def generate_report(
             save_path=config.PLOTS_DIR / "error_by_car_age.png",
         )
 
-    # 6. Prediction intervals
     if "lower" in lgbm_ensemble_preds and "upper" in lgbm_ensemble_preds:
         plot_prediction_intervals(
-            y_true,
-            lgbm_ensemble_preds["point"],
-            lgbm_ensemble_preds["lower"],
-            lgbm_ensemble_preds["upper"],
+            y_true, lgbm_ensemble_preds["point"],
+            lgbm_ensemble_preds["lower"], lgbm_ensemble_preds["upper"],
             title="LightGBM Prediction Intervals (90%)",
             save_path=config.PLOTS_DIR / "prediction_intervals_lgbm.png",
         )
 
     if "lower" in xgb_ensemble_preds and "upper" in xgb_ensemble_preds:
         plot_prediction_intervals(
-            y_true,
-            xgb_ensemble_preds["point"],
-            xgb_ensemble_preds["lower"],
-            xgb_ensemble_preds["upper"],
+            y_true, xgb_ensemble_preds["point"],
+            xgb_ensemble_preds["lower"], xgb_ensemble_preds["upper"],
             title="XGBoost Prediction Intervals (90%)",
             save_path=config.PLOTS_DIR / "prediction_intervals_xgb.png",
         )
 
-    # ── Markdown Report ─────────────────────────────────────────────────────
     report = f"""# ML Pipeline Evaluation Report
 
 ## 1. Model Performance Table
@@ -387,7 +284,7 @@ def generate_report(
 | Training Time (s)       | {lgbm_time:.1f} | {xgb_time:.1f} |
 | CV Stability (std)      | {lgbm_stability:,.0f} | {xgb_stability:,.0f} |
 
-### Winner: **{"LightGBM" if lgbm_ens_rmse < xgb_ens_rmse else "XGBoost"}** (lower ensemble RMSE)
+Winner: **{"LightGBM" if lgbm_ens_rmse < xgb_ens_rmse else "XGBoost"}** (lower ensemble RMSE)
 
 ## 3. Ensemble Gain
 
@@ -395,26 +292,7 @@ def generate_report(
 - LightGBM Ensemble RMSE: **{lgbm_ens_rmse:,.0f}** (gain: {(best_base_rmse - lgbm_ens_rmse) / best_base_rmse * 100:.1f}%)
 - XGBoost Ensemble RMSE: **{xgb_ens_rmse:,.0f}** (gain: {(best_base_rmse - xgb_ens_rmse) / best_base_rmse * 100:.1f}%)
 
-## 4. Feature Importance
-
-See: `outputs/plots/feature_importance.png`
-
-Top features are compared side-by-side across LightGBM and XGBoost.
-
-## 5. Error Analysis
-
-### By Price Range
-See: `outputs/plots/error_by_price_range.png`
-
-### By Car Age
-See: `outputs/plots/error_by_car_age.png`
-
-## 6. Prediction Intervals
-
-- LightGBM: `outputs/plots/prediction_intervals_lgbm.png`
-- XGBoost: `outputs/plots/prediction_intervals_xgb.png`
-
-## 7. Plots
+## 4. Plots
 
 | Plot | File |
 |:-----|:-----|
@@ -428,7 +306,6 @@ See: `outputs/plots/error_by_car_age.png`
 | Prediction Intervals (XGBoost) | `prediction_intervals_xgb.png` |
 """
 
-    # Save report
     save_path = output_path or config.REPORT_PATH
     save_path.write_text(report, encoding="utf-8")
     logger.info(f"Report saved to {save_path}")

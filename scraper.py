@@ -1,9 +1,4 @@
-"""
-Data extraction module.
-- Downloads real CarDekho used car dataset from GitHub
-- Parses car name into brand/model
-- Falls back to synthetic data if download fails
-"""
+"""Data extraction: downloads CarDekho dataset from GitHub, falls back to synthetic data."""
 
 import csv
 import random
@@ -22,16 +17,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger(__name__)
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# REAL DATA DOWNLOAD (CarDekho dataset)
-# ═══════════════════════════════════════════════════════════════════════════════
-
 CARDEKHO_URL = (
     "https://raw.githubusercontent.com/VarunV991/Car-Value-Prediction/"
     "master/CAR%20DETAILS%20FROM%20CAR%20DEKHO.csv"
 )
 
-# Known Indian car brands for parsing
 KNOWN_BRANDS = [
     "Maruti", "Hyundai", "Tata", "Honda", "Toyota", "Mahindra", "Kia",
     "Ford", "Volkswagen", "Skoda", "Renault", "Nissan", "Chevrolet",
@@ -42,10 +32,6 @@ KNOWN_BRANDS = [
 
 
 def download_cardekho_data() -> pd.DataFrame:
-    """
-    Download real CarDekho used car data from GitHub.
-    Parses car name → brand + model, renames columns to pipeline schema.
-    """
     logger.info(f"Downloading CarDekho dataset from GitHub...")
 
     try:
@@ -58,12 +44,10 @@ def download_cardekho_data() -> pd.DataFrame:
     df = pd.read_csv(StringIO(resp.text))
     logger.info(f"Downloaded {len(df)} rows. Columns: {list(df.columns)}")
 
-    # Drop exact duplicate rows
     initial = len(df)
     df = df.drop_duplicates().reset_index(drop=True)
     logger.info(f"Dropped {initial - len(df)} exact duplicates. Remaining: {len(df)}")
 
-    # Rename columns to match pipeline schema
     df = df.rename(columns={
         "name": "car_name",
         "selling_price": "price",
@@ -72,11 +56,9 @@ def download_cardekho_data() -> pd.DataFrame:
         "owner": "owner_type",
     })
 
-    # Parse brand and model from car_name
     df["brand"] = df["car_name"].apply(_extract_brand)
     df["model"] = df["car_name"].apply(_extract_model)
 
-    # Create a description from available fields
     df["description"] = df.apply(
         lambda r: (
             f"{r['car_name']} {r['year']} model. "
@@ -87,7 +69,6 @@ def download_cardekho_data() -> pd.DataFrame:
         axis=1,
     )
 
-    # Add location (not in dataset — use weighted random for realism)
     rng = np.random.default_rng(config.SEED)
     locations = [
         "Mumbai", "Delhi", "Bangalore", "Hyderabad", "Chennai",
@@ -100,7 +81,6 @@ def download_cardekho_data() -> pd.DataFrame:
     loc_weights = loc_weights / loc_weights.sum()
     df["location"] = rng.choice(locations, size=len(df), p=loc_weights)
 
-    # Keep relevant columns
     cols = ["price", "brand", "model", "year", "mileage",
             "fuel_type", "transmission", "location", "description",
             "seller_type", "owner_type", "car_name"]
@@ -111,36 +91,27 @@ def download_cardekho_data() -> pd.DataFrame:
 
 
 def _extract_brand(name: str) -> str:
-    """Extract brand from car name string."""
     if pd.isna(name):
         return "Unknown"
     name = str(name).strip()
-    # Check against known brands (handles multi-word like Mercedes-Benz, Land Rover)
     for brand in sorted(KNOWN_BRANDS, key=len, reverse=True):
         if name.lower().startswith(brand.lower()):
             return brand
-    # Fallback: first word
     return name.split()[0] if name else "Unknown"
 
 
 def _extract_model(name: str) -> str:
-    """Extract model from car name (everything after brand)."""
     if pd.isna(name):
         return "Unknown"
     name = str(name).strip()
     for brand in sorted(KNOWN_BRANDS, key=len, reverse=True):
         if name.lower().startswith(brand.lower()):
             model_part = name[len(brand):].strip()
-            # Take first 2-3 words as model name
             words = model_part.split()[:3]
             return " ".join(words) if words else "Unknown"
     words = name.split()
     return " ".join(words[1:3]) if len(words) > 1 else "Unknown"
 
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# SYNTHETIC DATA GENERATOR (Fallback)
-# ═══════════════════════════════════════════════════════════════════════════════
 
 BRANDS_MODELS = {
     "Maruti": {
@@ -217,7 +188,6 @@ DESCRIPTION_TEMPLATES = [
 
 
 def generate_synthetic_data(n: int = config.SYNTHETIC_N_ROWS) -> pd.DataFrame:
-    """Generate realistic synthetic used car listings for fallback."""
     rng = np.random.default_rng(config.SEED)
     random.seed(config.SEED)
 
@@ -252,7 +222,6 @@ def generate_synthetic_data(n: int = config.SYNTHETIC_N_ROWS) -> pd.DataFrame:
         seller_type = rng.choice(SELLER_TYPES, p=seller_w)
         owner_type = rng.choice(OWNER_TYPES, p=owner_w)
 
-        # Price model
         base_low, base_high = info["base_price"]
         base_price = rng.uniform(base_low, base_high)
         depreciation = 1.0
@@ -294,7 +263,6 @@ def generate_synthetic_data(n: int = config.SYNTHETIC_N_ROWS) -> pd.DataFrame:
         })
 
     df = pd.DataFrame(records)
-    # Inject ~2% missing for realism
     for col in ["mileage", "fuel_type", "transmission"]:
         mask = rng.random(len(df)) < 0.02
         df.loc[mask, col] = np.nan
@@ -309,29 +277,19 @@ def _year_weights(start: int, end: int) -> np.ndarray:
     return w / w.sum()
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# MAIN ENTRY POINT
-# ═══════════════════════════════════════════════════════════════════════════════
-
 def run_scraper(use_synthetic_fallback: bool = True) -> pd.DataFrame:
-    """
-    Download real CarDekho data. If it fails, fall back to synthetic.
-    """
     df = pd.DataFrame()
 
-    # Attempt real download
     logger.info("Attempting to download CarDekho dataset...")
     try:
         df = download_cardekho_data()
     except Exception as e:
         logger.error(f"Download failed: {e}")
 
-    # Fallback to synthetic if insufficient data
     if len(df) < 1000 and use_synthetic_fallback:
         logger.info(f"Only got {len(df)} rows. Generating synthetic data as fallback...")
         df = generate_synthetic_data()
 
-    # Save raw data
     df.to_csv(config.RAW_DATA_PATH, index=False)
     logger.info(f"Raw data saved to {config.RAW_DATA_PATH} ({len(df)} rows)")
     return df

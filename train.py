@@ -1,10 +1,4 @@
-"""
-Model training module.
-- Trains base models with K-Fold CV
-- Generates out-of-fold (OOF) predictions for stacking
-- Trains point estimate + quantile models (α=0.05, 0.95)
-- Saves models to disk
-"""
+"""Model training with K-Fold CV, OOF predictions, and quantile regression."""
 
 import logging
 import time
@@ -25,15 +19,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger(__name__)
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# MODEL FACTORY
-# ═══════════════════════════════════════════════════════════════════════════════
-
 def get_model(name: str, params: dict = None, quantile: float = None):
-    """
-    Create a model instance by name.
-    If quantile is specified, return the quantile variant.
-    """
     if name == "linear":
         if quantile is not None:
             return QuantileRegressor(quantile=quantile, alpha=0.0, solver="highs")
@@ -42,8 +28,6 @@ def get_model(name: str, params: dict = None, quantile: float = None):
     elif name == "rf":
         p = params or config.RF_PARAMS
         if quantile is not None:
-            # RF doesn't natively support quantile — use criterion="absolute_error"
-            # as closest proxy, though not true quantile regression
             p = {**p, "criterion": "absolute_error"}
         return RandomForestRegressor(**p)
 
@@ -69,10 +53,6 @@ def get_model(name: str, params: dict = None, quantile: float = None):
         raise ValueError(f"Unknown model: {name}")
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# OOF PREDICTION GENERATOR
-# ═══════════════════════════════════════════════════════════════════════════════
-
 def train_oof(
     model_name: str,
     X: pd.DataFrame,
@@ -81,16 +61,6 @@ def train_oof(
     params: dict = None,
     quantile: float = None,
 ) -> dict:
-    """
-    Train a model using K-Fold CV and generate out-of-fold predictions.
-
-    Returns dict with:
-        - oof_preds: OOF predictions (length = len(X))
-        - test_model: model refitted on full training data
-        - fold_models: list of models (one per fold)
-        - fold_scores: RMSE per fold
-        - train_time: total training time (seconds)
-    """
     tag = f"{model_name}" + (f"_q{quantile}" if quantile else "")
     logger.info(f"Training {tag} with {len(folds)}-fold CV...")
 
@@ -123,7 +93,6 @@ def train_oof(
     std_rmse = np.std(fold_rmses)
     logger.info(f"  {tag} CV RMSE: ₹{mean_rmse:,.0f} ± {std_rmse:,.0f} (total: {total_time:.1f}s)")
 
-    # Refit on full training data (for test predictions)
     full_model = get_model(model_name, params, quantile)
     full_model.fit(X, y)
 
@@ -138,10 +107,6 @@ def train_oof(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# TRAIN ALL BASE MODELS
-# ═══════════════════════════════════════════════════════════════════════════════
-
 def train_all_base_models(
     X: pd.DataFrame,
     y: pd.Series,
@@ -149,18 +114,10 @@ def train_all_base_models(
     lgbm_params: dict = None,
     xgb_params: dict = None,
 ) -> dict:
-    """
-    Train all base models (point + quantile variants) and return results.
-
-    Returns dict keyed by (model_name, quantile|None):
-        results[("lgbm", None)] = point estimate result
-        results[("lgbm", 0.05)] = lower quantile result
-        results[("lgbm", 0.95)] = upper quantile result
-    """
+    """Train all base models (point + quantile). Returns dict keyed by (name, quantile)."""
     results = {}
     quantiles = [None, config.QUANTILE_LOWER, config.QUANTILE_UPPER]
 
-    # Models to train
     model_configs = [
         ("linear", None),
         ("rf", None),
@@ -170,14 +127,12 @@ def train_all_base_models(
 
     for model_name, params in model_configs:
         for q in quantiles:
-            # Linear and RF: only train point estimates (quantile support is limited)
             if model_name in ("linear", "rf") and q is not None:
                 continue
 
             key = (model_name, q)
             results[key] = train_oof(model_name, X, y, folds, params, quantile=q)
 
-            # Save full model
             tag = f"{model_name}" + (f"_q{q}" if q else "")
             model_path = config.MODELS_DIR / f"{tag}_model.pkl"
             joblib.dump(results[key]["full_model"], model_path)
@@ -187,7 +142,6 @@ def train_all_base_models(
 
 
 def get_training_summary(results: dict, y_true_series: pd.Series = None) -> pd.DataFrame:
-    """Create a summary table of all trained models with RMSE, MAE, R², MAPE."""
     rows = []
     for (name, q), res in results.items():
         tag = f"{name}" + (f" (q={q})" if q else " (point)")

@@ -1,13 +1,4 @@
-"""
-Main orchestrator script.
-Runs the full ML pipeline end-to-end with timestamped stage logging.
-
-Usage:
-    python main.py                    # Full pipeline (no tuning)
-    python main.py --tune             # Full pipeline + Optuna tuning
-    python main.py --tune --trials 50 # Tuning with 50 trials
-    python main.py --api              # Start FastAPI server after pipeline
-"""
+"""Pipeline orchestrator. Runs data extraction, preprocessing, training, and evaluation."""
 
 import argparse
 import logging
@@ -42,8 +33,6 @@ logger = logging.getLogger(__name__)
 
 
 class StageTimer:
-    """Context manager for timing pipeline stages."""
-
     def __init__(self, stage_name: str):
         self.stage_name = stage_name
         self.start = None
@@ -64,7 +53,6 @@ class StageTimer:
 
 
 def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: bool = False):
-    """Run the full ML pipeline."""
     pipeline_start = time.time()
 
     logger.info("=" * 60)
@@ -75,30 +63,25 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
 
     stage_times = {}
 
-    # ── Stage 1: Data Extraction ────────────────────────────────────────────
     with StageTimer("1. Data Extraction") as t:
         df_raw = run_scraper(use_synthetic_fallback=True)
         logger.info(f"Raw dataset: {df_raw.shape[0]} rows, {df_raw.shape[1]} columns")
     stage_times["Data Extraction"] = t.elapsed
 
-    # ── Stage 2: Preprocessing ──────────────────────────────────────────────
     with StageTimer("2. Preprocessing") as t:
         df_cleaned = preprocess(df_raw)
         logger.info(f"Cleaned dataset: {df_cleaned.shape[0]} rows")
 
-        # Encode features (fit on full data, will be re-done per fold)
         df_encoded, freq_maps, tfidf_vectorizer = encode_features(
             df_cleaned, is_train=True
         )
         logger.info(f"Encoded dataset: {df_encoded.shape}")
 
-        # Save preprocessing artifacts for API
         joblib.dump(freq_maps, config.MODELS_DIR / "freq_maps.pkl")
         if tfidf_vectorizer:
             joblib.dump(tfidf_vectorizer, config.MODELS_DIR / "tfidf_vectorizer.pkl")
     stage_times["Preprocessing"] = t.elapsed
 
-    # ── Stage 3: Feature Engineering ────────────────────────────────────────
     with StageTimer("3. Feature Engineering") as t:
         feat_data = prepare_features(df_encoded)
         X = feat_data["X"]
@@ -106,15 +89,12 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
         folds = feat_data["folds"]
         feature_columns = feat_data["feature_columns"]
 
-        # Save feature columns for API
         joblib.dump(feature_columns, config.MODELS_DIR / "feature_columns.pkl")
 
         logger.info(f"Feature matrix: {X.shape}")
         logger.info(f"Target range: ₹{y.min():,.0f} – ₹{y.max():,.0f}")
     stage_times["Feature Engineering"] = t.elapsed
-    # ══════════════════════════════════════════════════════════════════════════
-    # HELPER: Train + Ensemble + Evaluate (reusable for default & tuned runs)
-    # ══════════════════════════════════════════════════════════════════════════
+
     from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 
     def run_train_and_evaluate(
@@ -122,12 +102,10 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
         lgbm_params=None, xgb_params=None,
         run_label="default", report_suffix="default",
     ):
-        """Train all models, build ensembles, evaluate. Returns metrics dict."""
         logger.info(f"\n{'▓' * 60}")
         logger.info(f"  RUN: {run_label.upper()} HYPERPARAMETERS")
         logger.info(f"{'▓' * 60}")
 
-        # ── Train base models ───────────────────────────────────────────
         base_results = train_all_base_models(
             X, y, folds,
             lgbm_params=lgbm_params,
@@ -137,7 +115,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
         summary = get_training_summary(base_results, y_true_series=y)
         logger.info(f"\nTraining Summary ({run_label}):\n{summary.to_string(index=False)}")
 
-        # ── Build ensembles ─────────────────────────────────────────────
         lgbm_result = build_lgbm_ensemble(base_results, y, X_test=None)
         lgbm_oof = get_ensemble_oof_predictions(
             lgbm_result["ensembles"], base_results, y, "lgbm"
@@ -148,7 +125,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
             xgb_result["ensembles"], base_results, y, "xgb"
         )
 
-        # ── Compute metrics ─────────────────────────────────────────────
         y_true = y.values
         all_preds = {}
         for (name, q), res in base_results.items():
@@ -165,7 +141,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
             mape = np.mean(np.abs(y_true - preds) / np.maximum(y_true, 1)) * 100
             metrics[model_name] = {"RMSE": rmse, "MAE": mae, "R²": r2, "MAPE": mape}
 
-        # ── Print metrics ───────────────────────────────────────────────
         rows = []
         for model_name, m in metrics.items():
             rows.append({
@@ -178,7 +153,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
         df = pd.DataFrame(rows)
         logger.info(f"\nPerformance ({run_label}):\n{df.to_string(index=False)}")
 
-        # ── Generate report ─────────────────────────────────────────────
         report_path = config.OUTPUTS_DIR / f"report_{report_suffix}.md"
         generate_report(
             base_results=base_results,
@@ -191,7 +165,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
         )
         logger.info(f"Report saved to: {report_path}")
 
-        # ── Prediction intervals ────────────────────────────────────────
         for name, oof in [("LightGBM", lgbm_oof), ("XGBoost", xgb_oof)]:
             if "lower" in oof and "upper" in oof:
                 coverage = np.mean(
@@ -202,9 +175,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
 
         return metrics, base_results, lgbm_oof, xgb_oof
 
-    # ══════════════════════════════════════════════════════════════════════════
-    # Stage 4: DEFAULT HP Run
-    # ══════════════════════════════════════════════════════════════════════════
     with StageTimer("4. Training with Default HPs") as t:
         default_metrics, default_base, default_lgbm_oof, default_xgb_oof = \
             run_train_and_evaluate(
@@ -214,9 +184,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
             )
     stage_times["Default HP Training"] = t.elapsed
 
-    # ══════════════════════════════════════════════════════════════════════════
-    # Stage 5: TUNED HP Run (optional)
-    # ══════════════════════════════════════════════════════════════════════════
     tuned_metrics = None
     if tune:
         with StageTimer(f"5a. Hyperparameter Tuning ({n_trials} trials)") as t:
@@ -228,7 +195,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
             logger.info(f"LightGBM best RMSE: ₹{tune_results['lgbm_study'].best_value:,.0f}")
             logger.info(f"XGBoost best RMSE: ₹{tune_results['xgb_study'].best_value:,.0f}")
 
-            # HP comparison table
             logger.info(f"\n{'─' * 60}")
             logger.info("HYPERPARAMETER COMPARISON: Default vs Tuned")
             logger.info(f"{'─' * 60}")
@@ -248,7 +214,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
                     t_str = f"{t_val}" if isinstance(t_val, int) else f"{t_val:.6f}" if isinstance(t_val, float) else str(t_val)
                     changed = " *" if d_val != t_val else ""
                     logger.info(f"  {k:<25s} {d_str:>15s} {t_str:>15s}{changed}")
-                # Show any new params from tuning not in defaults
                 for k in tuned:
                     if k not in defaults and k not in ("random_state", "verbose", "verbosity", "n_jobs", "objective"):
                         t_val = tuned[k]
@@ -266,7 +231,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
                 )
         stage_times["Tuned HP Training"] = t.elapsed
 
-        # Use tuned results as final output
         base_results = tuned_base
         lgbm_oof = tuned_lgbm_oof
         xgb_oof = tuned_xgb_oof
@@ -278,12 +242,8 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
         xgb_oof = default_xgb_oof
         final_metrics = default_metrics
 
-    # Save final models feature columns
     joblib.dump(feature_columns, config.MODELS_DIR / "feature_columns.pkl")
 
-    # ══════════════════════════════════════════════════════════════════════════
-    # COMPARISON: Default vs Tuned
-    # ══════════════════════════════════════════════════════════════════════════
     if tuned_metrics is not None:
         logger.info(f"\n{'═' * 80}")
         logger.info("DEFAULT vs TUNED PERFORMANCE COMPARISON")
@@ -305,7 +265,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
         comp_df = pd.DataFrame(comp_rows)
         logger.info(f"\n{comp_df.to_string(index=False)}")
 
-        # Save comparison to file
         comp_path = config.OUTPUTS_DIR / "comparison_default_vs_tuned.md"
         with open(comp_path, "w", encoding="utf-8") as f:
             f.write("# Default vs Tuned Hyperparameter Performance Comparison\n\n")
@@ -329,9 +288,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
             f.write("\n")
         logger.info(f"\nComparison saved to: {comp_path}")
 
-    # ══════════════════════════════════════════════════════════════════════════
-    # FINAL SUMMARY
-    # ══════════════════════════════════════════════════════════════════════════
     total_time = time.time() - pipeline_start
 
     logger.info("\n" + "=" * 60)
@@ -354,7 +310,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
     else:
         logger.info(f"  Report: {config.OUTPUTS_DIR / 'report_default.md'}")
 
-    # ── Final winner ────────────────────────────────────────────────────────
     y_true = y.values
     lgbm_ens_rmse = np.sqrt(mean_squared_error(y_true, lgbm_oof["point"]))
     xgb_ens_rmse = np.sqrt(mean_squared_error(y_true, xgb_oof["point"]))
@@ -362,7 +317,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
     logger.info(f"\n🏆 Best model: {winner} Ensemble (RMSE: ₹{min(lgbm_ens_rmse, xgb_ens_rmse):,.0f}, "
                 f"R²: {max(final_metrics['LightGBM Ensemble']['R²'], final_metrics['XGBoost Ensemble']['R²']):.4f})")
 
-    # Feature importance (top 10)
     logger.info(f"\n{'─' * 50}")
     logger.info("Top 10 Feature Importance:")
     for boost_name in ["lgbm", "xgb"]:
@@ -377,7 +331,6 @@ def main(tune: bool = False, n_trials: int = config.OPTUNA_N_TRIALS, start_api: 
                     fname = feature_columns[idx] if idx < len(feature_columns) else f"feat_{idx}"
                     logger.info(f"    {i+1:2d}. {fname:30s} {importances[idx]:.4f}")
 
-    # ── Optional: Start API ─────────────────────────────────────────────────
     if start_api:
         logger.info("\nStarting FastAPI server...")
         import uvicorn
